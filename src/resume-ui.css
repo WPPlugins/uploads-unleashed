@@ -1,0 +1,75 @@
+/**
+ * Pending Uploads UI Styles
+ *
+ * @package uploads-unleashed
+ */
+
+.uploads-unleashed-pending {
+	margin: 10px 0;
+}
+
+.uploads-unleashed-notice {
+	margin: 0 0 10px;
+	color: #1e1e1e;
+}
+
+.uploads-unleashed-list {
+	margin: 0;
+	list-style: none;
+	padding: 0;
+}
+
+.uploads-unleashed-list li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 0;
+	border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+}
+
+.uploads-unleashed-list li:last-child {
+	border-bottom: none;
+	padding-bottom: 0;
+}
+
+.uploads-unleashed-list .filename {
+	font-weight: 500;
+	word-break: break-all;
+}
+
+.uploads-unleashed-list .filesize {
+	color: #646970;
+	flex-shrink: 0;
+}
+
+.uploads-unleashed-list .button {
+	flex-shrink: 0;
+	margin-left: auto;
+}
+
+.uploads-unleashed-list .button + .button {
+	margin-left: 5px;
+}
+
+.uploads-unleashed-list .resume-upload {
+	color: #135e96;
+	border-color: #135e96;
+}
+
+.uploads-unleashed-list .resume-upload:hover,
+.uploads-unleashed-list .resume-upload:focus {
+	background: #135e96;
+	color: #fff;
+}
+
+.uploads-unleashed-list .discard-upload {
+	color: #b32d2e;
+	border-color: #b32d2e;
+}
+
+.uploads-unleashed-list .discard-upload:hover,
+.uploads-unleashed-list .discard-upload:focus {
+	background: #b32d2e;
+	color: #fff;
+}
