@@ -3,7 +3,7 @@
  * Plugin Name: Uploads Unleashed
  * Plugin URI: https://en.wp.obenland.it/uploads-unleashed/
  * Description: Upload large files to WordPress without hitting size limits or losing progress when your connection drops.
- * Version: 0.1.0
+ * Version: 1.0.0
  * Requires at least: 6.4
  * Requires PHP: 7.4
  * Author: Konstantin Obenland
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'UPLOADS_UNLEASHED_VERSION', '0.1.0' );
+define( 'UPLOADS_UNLEASHED_VERSION', '1.0.0' );
 define( 'UPLOADS_UNLEASHED_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'UPLOADS_UNLEASHED_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 
@@ -57,7 +57,7 @@ function uploads_unleashed_register_scripts() {
 	wp_register_script(
 		'uploads-unleashed',
 		UPLOADS_UNLEASHED_PLUGIN_URL . 'build/tus-client.js',
-		$tus_client_asset['dependencies'],
+		array_merge( $tus_client_asset['dependencies'], array( 'wp-hooks' ) ),
 		$tus_client_asset['version'],
 		true
 	);
@@ -95,7 +95,7 @@ function uploads_unleashed_register_scripts() {
 	wp_register_script(
 		'uploads-unleashed-plupload',
 		UPLOADS_UNLEASHED_PLUGIN_URL . 'build/plupload.js',
-		array_merge( $plupload_asset['dependencies'], array( 'uploads-unleashed', 'wp-plupload', 'plupload-handlers' ) ),
+		array_merge( $plupload_asset['dependencies'], array( 'uploads-unleashed', 'wp-hooks', 'wp-plupload', 'plupload-handlers' ) ),
 		$plupload_asset['version'],
 		true
 	);
@@ -106,7 +106,7 @@ function uploads_unleashed_register_scripts() {
 	wp_register_script(
 		'uploads-unleashed-block-editor',
 		UPLOADS_UNLEASHED_PLUGIN_URL . 'build/block-editor.js',
-		array_merge( $block_editor_asset['dependencies'], array( 'uploads-unleashed', 'wp-api-fetch' ) ),
+		array_merge( $block_editor_asset['dependencies'], array( 'uploads-unleashed', 'wp-hooks', 'wp-api-fetch' ) ),
 		$block_editor_asset['version'],
 		true
 	);

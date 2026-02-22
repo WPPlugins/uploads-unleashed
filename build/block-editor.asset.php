@@ -1,1 +1,1 @@
-<?php return array('dependencies' => array('uploads-unleashed-tus'), 'version' => 'facf696c78cf15008b78');
+<?php return array('dependencies' => array('uploads-unleashed-tus'), 'version' => 'ddb54082f622eb2fa1b1');

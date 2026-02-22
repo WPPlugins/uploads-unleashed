@@ -17,14 +17,22 @@ import './resume-ui.css';
  * @param {number} bytes File size in bytes.
  * @return {string} Formatted file size string.
  */
+const SIZE_FORMATTER = new Intl.NumberFormat( undefined, {
+	minimumFractionDigits: 1,
+	maximumFractionDigits: 1,
+} );
+
 function formatFileSize( bytes ) {
 	if ( bytes < 1024 ) {
 		return bytes + ' B';
 	}
 	if ( bytes < 1024 * 1024 ) {
-		return ( bytes / 1024 ).toFixed( 1 ) + ' KB';
+		return SIZE_FORMATTER.format( bytes / 1024 ) + ' KB';
 	}
-	return ( bytes / ( 1024 * 1024 ) ).toFixed( 1 ) + ' MB';
+	if ( bytes < 1024 * 1024 * 1024 ) {
+		return SIZE_FORMATTER.format( bytes / ( 1024 * 1024 ) ) + ' MB';
+	}
+	return SIZE_FORMATTER.format( bytes / ( 1024 * 1024 * 1024 ) ) + ' GB';
 }
 
 /**
@@ -58,12 +66,16 @@ async function resumeUpload( pendingUpload ) {
 					: undefined,
 			} );
 			file = await handle.getFile();
-		} catch {
-			// User canceled or API error - fall through to fallback
+		} catch ( err ) {
+			// User canceled — don't fall through to a second dialog
+			if ( err instanceof DOMException && err.name === 'AbortError' ) {
+				return false;
+			}
+			// Other API error — fall through to fallback
 		}
 	}
 
-	// Fallback: Create hidden file input
+	// Fallback: Create hidden file input (browsers without showOpenFilePicker)
 	if ( ! file ) {
 		file = await new Promise( ( resolve ) => {
 			const input = document.createElement( 'input' );
@@ -114,7 +126,59 @@ async function resumeUpload( pendingUpload ) {
 }
 
 /**
- * Renders the pending uploads list.
+ * Creates a pending upload list item using DOM APIs.
+ *
+ * @param {Object} item               Pending upload item from getPendingUploads().
+ * @param {string} item.key           LocalStorage key.
+ * @param {string} item.uploadUrl     TUS upload URL.
+ * @param {string} item.filename      Original filename.
+ * @param {number} item.size          File size in bytes.
+ * @param {number} item.bytesUploaded Bytes already uploaded (0 if none).
+ * @return {HTMLLIElement} The list item element.
+ */
+function createPendingUploadItem( item ) {
+	const li = document.createElement( 'li' );
+	li.dataset.filename = item.filename;
+	li.dataset.size = item.size;
+
+	const filenameSpan = document.createElement( 'span' );
+	filenameSpan.className = 'filename';
+	filenameSpan.textContent = item.filename;
+
+	const sizeSpan = document.createElement( 'span' );
+	sizeSpan.className = 'filesize';
+	if ( item.bytesUploaded > 0 ) {
+		const percent = Math.min(
+			100,
+			Math.round( ( item.bytesUploaded / item.size ) * 100 )
+		);
+		sizeSpan.textContent = sprintf(
+			/* translators: 1: upload percentage, 2: total file size */
+			__( '(%1$s%% of %2$s)', 'uploads-unleashed' ),
+			percent,
+			formatFileSize( item.size )
+		);
+	} else {
+		sizeSpan.textContent = `(${ formatFileSize( item.size ) })`;
+	}
+
+	const resumeBtn = document.createElement( 'button' );
+	resumeBtn.type = 'button';
+	resumeBtn.className = 'button resume-upload';
+	resumeBtn.textContent = __( 'Resume', 'uploads-unleashed' );
+
+	const discardBtn = document.createElement( 'button' );
+	discardBtn.type = 'button';
+	discardBtn.className = 'button discard-upload';
+	discardBtn.textContent = __( 'Discard', 'uploads-unleashed' );
+
+	li.append( filenameSpan, sizeSpan, resumeBtn, discardBtn );
+
+	return li;
+}
+
+/**
+ * Renders the pending uploads list and binds resume/discard handlers.
  */
 function renderPendingUploads() {
 	const container = document.getElementById( 'uploads-unleashed-pending' );
@@ -129,74 +193,37 @@ function renderPendingUploads() {
 		return;
 	}
 
-	list.innerHTML = pending
-		.map(
-			( item ) => `
-		<li data-key="${ item.key }" data-url="${ item.uploadUrl }"
-			data-filename="${ item.filename }" data-size="${ item.size }">
-			<span class="filename">${ item.filename }</span>
-			<span class="filesize">(${ formatFileSize( item.size ) })</span>
-			<button type="button" class="button resume-upload">${ __(
-				'Resume',
-				'uploads-unleashed'
-			) }</button>
-			<button type="button" class="button discard-upload">${ __(
-				'Discard',
-				'uploads-unleashed'
-			) }</button>
-		</li>
-	`
-		)
-		.join( '' );
+	list.replaceChildren(
+		...pending.map( ( item ) => {
+			const li = createPendingUploadItem( item );
 
-	// Bind resume buttons
-	list.querySelectorAll( '.resume-upload' ).forEach( ( btn ) => {
-		btn.addEventListener( 'click', async ( e ) => {
-			const li = e.target.closest( 'li' );
-			if ( ! li ) {
-				return;
-			}
-
-			const item = {
-				key: li.getAttribute( 'data-key' ) || '',
-				uploadUrl: li.getAttribute( 'data-url' ) || '',
-				filename: li.getAttribute( 'data-filename' ) || '',
-				size: parseInt( li.getAttribute( 'data-size' ) || '0', 10 ),
-			};
-			const resumed = await resumeUpload( item );
-			if ( resumed ) {
-				li.remove();
-				if ( list.children.length === 0 ) {
-					container.style.display = 'none';
+			li.querySelector( '.resume-upload' ).addEventListener(
+				'click',
+				async () => {
+					const resumed = await resumeUpload( item );
+					if ( resumed ) {
+						li.remove();
+						if ( list.children.length === 0 ) {
+							container.style.display = 'none';
+						}
+					}
 				}
-			}
-		} );
-	} );
+			);
 
-	// Bind discard buttons
-	list.querySelectorAll( '.discard-upload' ).forEach( ( btn ) => {
-		btn.addEventListener( 'click', async ( e ) => {
-			const li = e.target.closest( 'li' );
-			if ( ! li ) {
-				return;
-			}
-
-			const key = li.getAttribute( 'data-key' );
-			const url = li.getAttribute( 'data-url' );
-			if ( key && url ) {
-				await discardPendingUpload( {
-					key,
-					uploadUrl: url,
-					filename: li.getAttribute( 'data-filename' ) || '',
-					size: parseInt( li.getAttribute( 'data-size' ) || '0', 10 ),
-				} );
-				li.remove();
-				if ( list.children.length === 0 ) {
-					container.style.display = 'none';
+			li.querySelector( '.discard-upload' ).addEventListener(
+				'click',
+				async () => {
+					await discardPendingUpload( item );
+					li.remove();
+					if ( list.children.length === 0 ) {
+						container.style.display = 'none';
+					}
 				}
-			}
-		} );
-	} );
+			);
+
+			return li;
+		} )
+	);
 
 	container.style.display = 'block';
 }
@@ -215,9 +242,10 @@ function removePendingEntry( filename, size ) {
 	}
 
 	list.querySelectorAll( 'li' ).forEach( ( li ) => {
-		const entryFilename = li.getAttribute( 'data-filename' );
-		const entrySize = parseInt( li.getAttribute( 'data-size' ) || '0', 10 );
-		if ( entryFilename === filename && entrySize === size ) {
+		if (
+			li.dataset.filename === filename &&
+			parseInt( li.dataset.size, 10 ) === size
+		) {
 			li.remove();
 		}
 	} );
