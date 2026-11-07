@@ -6,7 +6,12 @@
  * @package
  */
 
-import { upload } from './tus-client';
+import { applyFilters } from '@wordpress/hooks';
+import { dispatch } from '@wordpress/data';
+import { store as noticesStore } from '@wordpress/notices';
+import { sprintf, _n, __ } from '@wordpress/i18n';
+import apiFetch from '@wordpress/api-fetch';
+import { upload, getPendingUploads } from '@uploads-unleashed/tus-client';
 
 /**
  * Checks if a request is a media upload that should use TUS.
@@ -66,13 +71,22 @@ const tusMiddleware = async ( options, next ) => {
 		return next( options );
 	}
 
-	// Allow plugins to opt out of TUS for specific files.
-	const shouldUseTus =
-		window.wp?.hooks?.applyFilters?.(
-			'uploadsUnleashed.shouldUseTus',
-			true,
-			file
-		) ?? true;
+	/**
+	 * Filters whether to use TUS for a given file upload.
+	 *
+	 * Returning false causes the block editor to use the standard
+	 * wp.apiFetch upload path instead of the TUS protocol.
+	 *
+	 * @since 1.0.0
+	 *
+	 * @param {boolean} shouldUseTus Whether to use TUS. Default true.
+	 * @param {File}    file         The file being uploaded.
+	 */
+	const shouldUseTus = applyFilters(
+		'uploadsUnleashed.shouldUseTus',
+		true,
+		file
+	);
 
 	if ( ! shouldUseTus ) {
 		return next( options );
@@ -91,9 +105,19 @@ const tusMiddleware = async ( options, next ) => {
 			error
 		);
 
-		// Allow WordPress hooks to decide whether to fall back
-		// This enables plugins/themes to customize fallback behavior
-		const allowFallback = window.wp?.hooks?.applyFilters?.(
+		/**
+		 * Filters whether to fall back to the standard upload after a TUS failure.
+		 *
+		 * Returning false causes the error to be re-thrown instead of
+		 * falling back to the default wp.apiFetch upload.
+		 *
+		 * @since 1.0.0
+		 *
+		 * @param {boolean} allowFallback Whether to allow fallback. Default true.
+		 * @param {Error}   error         The error that caused TUS to fail.
+		 * @param {File}    file          The file that was being uploaded.
+		 */
+		const allowFallback = applyFilters(
 			'uploadsUnleashed.allowFallback',
 			true,
 			error,
@@ -101,6 +125,18 @@ const tusMiddleware = async ( options, next ) => {
 		);
 
 		if ( allowFallback ) {
+			dispatch( noticesStore ).createWarningNotice(
+				__(
+					'Resumable upload unavailable for this file. Using standard upload.',
+					'uploads-unleashed'
+				),
+				{
+					id: 'uploads-unleashed-fallback-' + file.name,
+					isDismissible: true,
+					type: 'snackbar',
+				}
+			);
+
 			// Fall back to standard WordPress upload
 			return next( options );
 		}
@@ -110,16 +146,41 @@ const tusMiddleware = async ( options, next ) => {
 	}
 };
 
+// Register middleware immediately.
+apiFetch.use( tusMiddleware );
+
 /**
- * Registers the TUS middleware with wp.apiFetch.
+ * Shows a snackbar notice if there are pending uploads.
  */
-function registerMiddleware() {
-	if ( ! window.wp?.apiFetch?.use ) {
+function showPendingUploadsNotice() {
+	const pending = getPendingUploads();
+	if ( pending.length === 0 ) {
 		return;
 	}
 
-	window.wp.apiFetch.use( tusMiddleware );
+	dispatch( noticesStore ).createInfoNotice(
+		sprintf(
+			/* translators: %d: number of pending uploads */
+			_n(
+				'You have %d interrupted upload.',
+				'You have %d interrupted uploads.',
+				pending.length,
+				'uploads-unleashed'
+			),
+			pending.length
+		),
+		{
+			id: 'uploads-unleashed-pending',
+			isDismissible: true,
+			type: 'snackbar',
+			actions: [
+				{
+					url: window.uploadsUnleashed?.mediaNewUrl,
+					label: __( 'Resume uploads', 'uploads-unleashed' ),
+				},
+			],
+		}
+	);
 }
 
-// Initialize immediately
-registerMiddleware();
+showPendingUploadsNotice();

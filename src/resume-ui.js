@@ -8,7 +8,11 @@
  */
 
 import { sprintf, __ } from '@wordpress/i18n';
-import { getPendingUploads, discardPendingUpload } from './tus-client';
+import { speak } from '@wordpress/a11y';
+import {
+	getPendingUploads,
+	discardPendingUpload,
+} from '@uploads-unleashed/tus-client';
 import './resume-ui.css';
 
 /**
@@ -39,12 +43,14 @@ function formatFileSize( bytes ) {
  * Prompts user to re-select a file for resuming upload.
  * Uses File System Access API if available, falls back to file input.
  *
- * @param {Object} pendingUpload          Pending upload metadata.
- * @param {string} pendingUpload.filename Original filename.
- * @param {number} pendingUpload.size     File size in bytes.
+ * @param {Object}   pendingUpload          Pending upload metadata.
+ * @param {string}   pendingUpload.filename Original filename.
+ * @param {number}   pendingUpload.size     File size in bytes.
+ * @param {Object}   options                Optional settings.
+ * @param {Function} options.onMismatch     Callback when selected file doesn't match.
  * @return {Promise<boolean>} True if upload was resumed, false if canceled.
  */
-async function resumeUpload( pendingUpload ) {
+async function resumeUpload( pendingUpload, options = {} ) {
 	let file = null;
 
 	// Extract file extension for filtering (more reliable than MIME type)
@@ -97,18 +103,19 @@ async function resumeUpload( pendingUpload ) {
 		file.name !== pendingUpload.filename ||
 		file.size !== pendingUpload.size
 	) {
-		// eslint-disable-next-line no-alert
-		alert(
-			sprintf(
-				/* translators: 1: filename, 2: file size */
-				__(
-					'Please select the original file: %1$s (%2$s)',
-					'uploads-unleashed'
-				),
-				pendingUpload.filename,
-				formatFileSize( pendingUpload.size )
-			)
-		);
+		if ( options.onMismatch ) {
+			options.onMismatch(
+				sprintf(
+					/* translators: 1: filename, 2: file size */
+					__(
+						'Please select the original file: %1$s (%2$s)',
+						'uploads-unleashed'
+					),
+					pendingUpload.filename,
+					formatFileSize( pendingUpload.size )
+				)
+			);
+		}
 		return false;
 	}
 
@@ -166,13 +173,33 @@ function createPendingUploadItem( item ) {
 	resumeBtn.type = 'button';
 	resumeBtn.className = 'button resume-upload';
 	resumeBtn.textContent = __( 'Resume', 'uploads-unleashed' );
+	resumeBtn.setAttribute(
+		'aria-label',
+		sprintf(
+			/* translators: 1: filename */
+			__( 'Resume upload of %1$s', 'uploads-unleashed' ),
+			item.filename
+		)
+	);
 
 	const discardBtn = document.createElement( 'button' );
 	discardBtn.type = 'button';
 	discardBtn.className = 'button discard-upload';
 	discardBtn.textContent = __( 'Discard', 'uploads-unleashed' );
+	discardBtn.setAttribute(
+		'aria-label',
+		sprintf(
+			/* translators: 1: filename */
+			__( 'Discard upload of %1$s', 'uploads-unleashed' ),
+			item.filename
+		)
+	);
 
-	li.append( filenameSpan, sizeSpan, resumeBtn, discardBtn );
+	const errorMsg = document.createElement( 'span' );
+	errorMsg.className = 'uploads-unleashed-error';
+	errorMsg.style.display = 'none';
+
+	li.append( filenameSpan, sizeSpan, resumeBtn, discardBtn, errorMsg );
 
 	return li;
 }
@@ -187,6 +214,12 @@ function renderPendingUploads() {
 		return;
 	}
 
+	container.setAttribute( 'role', 'region' );
+	container.setAttribute(
+		'aria-label',
+		__( 'Pending uploads', 'uploads-unleashed' )
+	);
+
 	const pending = getPendingUploads();
 	if ( pending.length === 0 ) {
 		container.style.display = 'none';
@@ -200,8 +233,33 @@ function renderPendingUploads() {
 			li.querySelector( '.resume-upload' ).addEventListener(
 				'click',
 				async () => {
-					const resumed = await resumeUpload( item );
+					const errorEl = li.querySelector(
+						'.uploads-unleashed-error'
+					);
+					if ( errorEl ) {
+						errorEl.style.display = 'none';
+					}
+
+					const resumed = await resumeUpload( item, {
+						onMismatch: ( message ) => {
+							if ( errorEl ) {
+								errorEl.textContent = message;
+								errorEl.style.display = 'block';
+							}
+						},
+					} );
 					if ( resumed ) {
+						speak(
+							sprintf(
+								/* translators: 1: filename */
+								__(
+									'Resuming upload of %1$s',
+									'uploads-unleashed'
+								),
+								item.filename
+							),
+							'polite'
+						);
 						li.remove();
 						if ( list.children.length === 0 ) {
 							container.style.display = 'none';
@@ -214,9 +272,30 @@ function renderPendingUploads() {
 				'click',
 				async () => {
 					await discardPendingUpload( item );
+					const nextLi = li.nextElementSibling;
 					li.remove();
+					speak(
+						sprintf(
+							/* translators: 1: filename */
+							__(
+								'Upload of %1$s discarded',
+								'uploads-unleashed'
+							),
+							item.filename
+						),
+						'polite'
+					);
 					if ( list.children.length === 0 ) {
 						container.style.display = 'none';
+						document
+							.getElementById( 'plupload-browse-button' )
+							?.focus();
+					} else if ( nextLi ) {
+						nextLi.querySelector( '.resume-upload' )?.focus();
+					} else {
+						list.lastElementChild
+							?.querySelector( '.resume-upload' )
+							?.focus();
 					}
 				}
 			);
@@ -282,6 +361,14 @@ function init() {
 	}
 
 	renderPendingUploads();
+
+	// Show notice on upload.php if pending uploads exist.
+	const noticeContainer = document.getElementById(
+		'uploads-unleashed-pending-notice'
+	);
+	if ( noticeContainer ) {
+		noticeContainer.style.display = 'block';
+	}
 
 	// Hook plupload via jQuery ready (uploader is created by handlers.js)
 	if ( typeof window.jQuery !== 'undefined' ) {
