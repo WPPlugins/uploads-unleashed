@@ -86,9 +86,11 @@ class Uploads_Unleashed_TUS_Upload_Session {
 	 *     Upload data.
 	 *
 	 *     @type string $filename The filename.
+	 *     @type string $name     The file's name on the user's device.
 	 *     @type string $filetype The MIME type.
 	 *     @type int    $length   The total file size in bytes.
 	 *     @type array  $params   Params of POST /wp/v2/media to apply when finalizing.
+	 *     @type array  $extra    Params other plugins added to the upload, for `$_POST` when finalizing.
 	 * }
 	 * @param WP_REST_Request $request The REST request object.
 	 * @return string|WP_Error The upload ID on success, WP_Error on failure.
@@ -100,11 +102,13 @@ class Uploads_Unleashed_TUS_Upload_Session {
 			'upload_id'  => wp_generate_uuid4(),
 			'user_id'    => get_current_user_id(),
 			'filename'   => sanitize_file_name( $data['filename'] ?? 'unnamed' ),
+			'name'       => sanitize_text_field( $data['name'] ?? '' ),
 			'filetype'   => sanitize_mime_type( $data['filetype'] ?? 'application/octet-stream' ),
 			'length'     => (int) ( $data['length'] ?? 0 ),
 			'offset'     => 0,
 			'status'     => self::STATUS_UPLOADING,
 			'params'     => $data['params'] ?? array(),
+			'extra'      => $data['extra'] ?? array(),
 			'created_at' => $now,
 			'expires_at' => $now + $expiration,
 		);

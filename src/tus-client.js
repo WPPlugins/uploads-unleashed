@@ -7,7 +7,7 @@
  */
 
 import * as tus from 'tus-js-client';
-import { addFilter } from '@wordpress/hooks';
+import { addFilter, applyFilters } from '@wordpress/hooks';
 import { __ } from '@wordpress/i18n';
 
 /**
@@ -59,6 +59,13 @@ function getNonce() {
  * @since 1.2.0
  */
 class RetryRequestError extends Error {}
+
+/**
+ * Error thrown from a response hook to fail an upload but keep it resumable.
+ *
+ * @since 1.3.0
+ */
+class KeepUploadError extends Error {}
 
 /**
  * The nonce refresh in flight, shared by all requests that need it.
@@ -283,6 +290,19 @@ function getChunkSize() {
 }
 
 /**
+ * Returns the size up to which files are uploaded in a single request, the standard WordPress way.
+ *
+ * Localized from the server's `uploads_unleashed_resumable_threshold` filter.
+ *
+ * @since 1.3.0
+ *
+ * @return {number} Size in bytes.
+ */
+function getResumableThreshold() {
+	return parseInt( window.uploadsUnleashed?.resumableThreshold, 10 ) || 0;
+}
+
+/**
  * Whether HEAD, PATCH and DELETE go out as POST with an X-HTTP-Method-Override header.
  *
  * @since 1.2.0
@@ -298,7 +318,7 @@ function usesMethodOverride() {
  *
  * @since 1.2.0
  *
- * @param {string}         key   Config key, `maxChunkSize` or `methodOverride`.
+ * @param {string}         key   Config key: `maxChunkSize`, `methodOverride` or `resumableThreshold`.
  * @param {number|boolean} value The value.
  */
 function rememberLimit( key, value ) {
@@ -651,6 +671,40 @@ function removeUploadProgress( uploadUrl ) {
 }
 
 // ============================================================================
+// Running Uploads
+// ============================================================================
+
+/**
+ * Returns the name of the lock that a tab holds while it uploads a file.
+ *
+ * @since 1.3.0
+ *
+ * @param {string} uploadUrl The TUS upload URL.
+ * @return {string} Lock name.
+ */
+function getLockName( uploadUrl ) {
+	return `uploads-unleashed:${ uploadUrl }`;
+}
+
+/**
+ * Marks an upload as running, for other tabs, until it settles.
+ *
+ * The browser releases the lock when the tab closes or crashes. Browsers
+ * only offer locks on HTTPS and localhost.
+ *
+ * @since 1.3.0
+ *
+ * @param {string}          uploadUrl The TUS upload URL.
+ * @param {Promise<Object>} settled   Settles with the upload.
+ */
+function markAsRunning( uploadUrl, settled ) {
+	// Waits if another tab works on the upload, too, to take over the mark from it.
+	window.navigator.locks?.request( getLockName( uploadUrl ), () =>
+		settled.catch( () => {} )
+	);
+}
+
+// ============================================================================
 // Internal Functions
 // ============================================================================
 
@@ -711,10 +765,42 @@ function shouldRetry( error ) {
 		return true;
 	}
 
+	if ( error.causingError instanceof KeepUploadError ) {
+		return false;
+	}
+
 	const status = error.originalResponse?.getStatus() || 0;
 
-	// Everything but client errors, except offset conflicts and locked uploads.
-	return status < 400 || status >= 500 || 409 === status || 423 === status;
+	// Everything but client errors, except offset conflicts, locked uploads and rate limits.
+	return (
+		status < 400 || status >= 500 || [ 409, 423, 429 ].includes( status )
+	);
+}
+
+/**
+ * Fails the request for the offset of a stored upload unless the upload is there, locked or gone.
+ *
+ * tus starts over from the first byte after any other error, and forgets the
+ * stored upload after a client error, although the server still has its data.
+ *
+ * @since 1.3.0
+ *
+ * @param {number} status Response status.
+ * @throws {RetryRequestError|KeepUploadError} If the response says nothing about the upload.
+ */
+function checkResumeResponse( status ) {
+	// 404: session deleted, 410: session expired, 423: locked, which tus retries itself.
+	if ( status < 400 || [ 404, 410, 423 ].includes( status ) ) {
+		return;
+	}
+
+	if ( status >= 500 || 429 === status ) {
+		throw new RetryRequestError(
+			'tus: retrying the request because the server is busy.'
+		);
+	}
+
+	throw new KeepUploadError( `tus: could not resume, status ${ status }.` );
 }
 
 /**
@@ -748,6 +834,63 @@ const UPLOAD_PARAMS = [
 ];
 
 /**
+ * Fields of core's upload forms that aren't meant for other plugins.
+ *
+ * @since 1.3.0
+ */
+const FORM_FIELDS = [
+	'action',
+	'_wpnonce',
+	'_ajax_nonce',
+	'post_id',
+	'short',
+	'file',
+];
+
+/**
+ * Adds a value to a query string, with PHP's bracket notation for nested ones.
+ *
+ * @since 1.3.0
+ *
+ * @param {URLSearchParams} query The query string.
+ * @param {string}          name  Name of the value.
+ * @param {unknown}         value The value. Empty strings, null and undefined are skipped.
+ */
+function appendToQuery( query, name, value ) {
+	if ( value && 'object' === typeof value ) {
+		Object.entries( value ).forEach( ( [ key, item ] ) =>
+			appendToQuery( query, `${ name }[${ key }]`, item )
+		);
+	} else if ( '' !== ( value ?? '' ) ) {
+		query.append( name, value );
+	}
+}
+
+/**
+ * Encodes the params that other plugins added to an upload, for example WooCommerce's `type`.
+ *
+ * The server puts them into `$_POST` while it creates the attachment, where
+ * those plugins look for them.
+ *
+ * @since 1.3.0
+ *
+ * @param {Object} [params] All params of the upload.
+ * @return {string} Query string, empty without such params.
+ */
+function getRequestParams( params = {} ) {
+	const query = new URLSearchParams();
+
+	Object.entries( params )
+		.filter(
+			( [ key ] ) =>
+				! UPLOAD_PARAMS.includes( key ) && ! FORM_FIELDS.includes( key )
+		)
+		.forEach( ( [ key, value ] ) => appendToQuery( query, key, value ) );
+
+	return query.toString();
+}
+
+/**
  * Creates a raw TUS upload instance.
  * For internal use - prefer upload() for the public API.
  *
@@ -756,11 +899,13 @@ const UPLOAD_PARAMS = [
  * @param {(percent: number, bytesUploaded: number, bytesTotal: number) => void} [callbacks.onProgress] Progress callback.
  * @param {(attachment: Object|null) => void}                                    callbacks.onSuccess    Success callback.
  * @param {(error: Error) => void}                                               callbacks.onError      Error callback.
+ * @param {(uploadUrl: string) => void}                                          callbacks.onUrl        Called once the upload URL is known, and again on every retry.
  * @param {Object}                                                               [callbacks.params]     Params of POST /wp/v2/media to carry in Upload-Metadata.
  * @return {tus.Upload} TUS upload instance.
  */
 function createTusUpload( file, callbacks ) {
 	const params = callbacks.params || {};
+	const requestParams = getRequestParams( params );
 	const tusUpload = new tus.Upload( file, {
 		...DEFAULT_TUS_OPTIONS,
 		chunkSize: getChunkSize(),
@@ -775,6 +920,7 @@ function createTusUpload( file, callbacks ) {
 						) && '' !== params[ key ]
 				).map( ( key ) => [ key, String( params[ key ] ) ] )
 			),
+			...( requestParams && { request_params: requestParams } ),
 			filename: file.name,
 			filetype: file.type || 'application/octet-stream',
 		},
@@ -811,7 +957,12 @@ function createTusUpload( file, callbacks ) {
 					'tus: retrying the request after adapting to the server.'
 				);
 			}
+
+			if ( 'HEAD' === getRequestMethod( req ) ) {
+				checkResumeResponse( status );
+			}
 		},
+		onUploadUrlAvailable: () => callbacks.onUrl( tusUpload.url ),
 		onProgress: ( bytesUploaded, bytesTotal ) => {
 			if ( tusUpload.url ) {
 				saveUploadProgress( tusUpload.url, bytesUploaded );
@@ -1122,7 +1273,8 @@ function withUploadSlot( task, signal ) {
  * @param {Object}                                                               [options]            Upload options.
  * @param {(percent: number, bytesUploaded: number, bytesTotal: number) => void} [options.onProgress] Progress callback.
  * @param {AbortSignal}                                                          [options.signal]     AbortSignal for cancellation.
- * @param {Object}                                                               [options.params]     Params of POST /wp/v2/media for the attachment: post, title, caption, description, alt_text, generate_sub_sizes, convert_format.
+ * @param {Object}                                                               [options.params]     Params of POST /wp/v2/media for the attachment: post, title, caption, description, alt_text, generate_sub_sizes, convert_format. Any others are in `$_POST` while the attachment is created.
+ * @param {boolean}                                                              [options.resumeAny]  Whether to continue an interrupted upload of the file whatever params it started with. Default false: only one with the same params.
  * @return {Promise<Object>} Resolves with WordPress attachment data.
  *
  * @example
@@ -1151,7 +1303,7 @@ export async function upload( file, options = {} ) {
  * @return {Promise<Object>} Resolves with WordPress attachment data.
  */
 function startUpload( file, options ) {
-	return new Promise( ( resolve, reject ) => {
+	const result = new Promise( ( resolve, reject ) => {
 		// Handle already-aborted signal before creating upload
 		if ( options.signal?.aborted ) {
 			reject( new Error( __( 'Upload aborted', 'uploads-unleashed' ) ) );
@@ -1163,6 +1315,7 @@ function startUpload( file, options ) {
 		const tusUpload = createTusUpload( file, {
 			params: options.params,
 			onProgress: options.onProgress,
+			onUrl: ( uploadUrl ) => markAsRunning( uploadUrl, result ),
 			onSuccess: ( attachment ) => {
 				if ( settled ) {
 					return;
@@ -1205,12 +1358,39 @@ function startUpload( file, options ) {
 
 		// Check for previous uploads to resume
 		tusUpload.findPreviousUploads().then( ( previousUploads ) => {
-			if ( previousUploads.length > 0 ) {
-				tusUpload.resumeFromPreviousUpload( previousUploads[ 0 ] );
+			/*
+			 * The server keeps the params an upload started with, and they can decide where
+			 * the file is stored and who gets to see it.
+			 */
+			const requestParams = getRequestParams( options.params );
+			const previousUpload = previousUploads.find(
+				( { metadata } ) =>
+					options.resumeAny ||
+					requestParams === ( metadata?.request_params ?? '' )
+			);
+			if ( previousUpload ) {
+				if ( options.resumeAny ) {
+					const { metadata } = tusUpload.options;
+
+					// tus sends these if the server lost the upload; the flags are about who processes images now.
+					tusUpload.options.metadata = {
+						...previousUpload.metadata,
+						generate_sub_sizes:
+							metadata.generate_sub_sizes ?? 'true',
+						convert_format: metadata.convert_format ?? 'true',
+					};
+				}
+				tusUpload.resumeFromPreviousUpload( previousUpload );
+			}
+			// tus only reports the URL once the server has answered, which can take a few retries.
+			if ( tusUpload.url ) {
+				markAsRunning( tusUpload.url, result );
 			}
 			tusUpload.start();
 		} );
 	} );
+
+	return result;
 }
 
 /**
@@ -1227,7 +1407,8 @@ export function abort( tusUpload ) {
  * Get all pending (resumable) uploads from localStorage.
  *
  * Returns uploads of the current user and site that match the current TUS
- * endpoint and haven't expired. Use this to display a "Resume upload" UI to users.
+ * endpoint and haven't expired, including ones that are still running. Use
+ * getInterruptedUploads() to display a "Resume upload" UI to users.
  *
  * @return {Array<Object>} Array of pending upload objects with key, uploadUrl, filename, size, lastModified, bytesUploaded.
  */
@@ -1293,6 +1474,25 @@ export function getPendingUploads() {
 }
 
 /**
+ * Get the pending uploads that no tab is working on.
+ *
+ * Without the Web Locks API, on sites without HTTPS, running uploads in other
+ * tabs can't be told apart and are included.
+ *
+ * @since 1.3.0
+ *
+ * @return {Promise<Array<Object>>} Pending uploads, see getPendingUploads().
+ */
+export async function getInterruptedUploads() {
+	const locks = await window.navigator.locks?.query();
+	const running = ( locks?.held ?? [] ).map( ( { name } ) => name );
+
+	return getPendingUploads().filter(
+		( { uploadUrl } ) => ! running.includes( getLockName( uploadUrl ) )
+	);
+}
+
+/**
  * Discard a pending upload.
  *
  * Cancels the server-side upload session and removes from localStorage.
@@ -1313,6 +1513,54 @@ export async function discardPendingUpload( pendingUpload ) {
 	removeStoredUpload( pendingUpload.key );
 	removeUploadProgress( pendingUpload.uploadUrl );
 }
+
+/**
+ * Files that go out in a single request because of their size.
+ *
+ * @since 1.3.0
+ */
+const smallFiles = new WeakSet();
+
+/**
+ * Lowers the threshold for resumable uploads below the size of a file.
+ *
+ * For a file that went out in a single request because of its size, and that
+ * the host rejected as too large.
+ *
+ * @since 1.3.0
+ *
+ * @param {File} file The rejected file.
+ * @return {boolean} Whether the file now qualifies for a resumable upload.
+ */
+export function lowerResumableThreshold( file ) {
+	// Not the current threshold: another file may have lowered it while this one was on its way.
+	if ( ! smallFiles.delete( file ) ) {
+		return false;
+	}
+
+	rememberLimit(
+		'resumableThreshold',
+		Math.min( getResumableThreshold(), file.size - 1 )
+	);
+
+	// Other code may keep the file from TUS whatever its size. Documented in src/plupload.js.
+	return applyFilters( 'uploadsUnleashed.shouldUseTus', true, file );
+}
+
+// Leave small files, which gain nothing from chunks, to WordPress.
+addFilter(
+	'uploadsUnleashed.shouldUseTus',
+	'uploads-unleashed/file-size',
+	( shouldUseTus, file ) => {
+		if ( ! shouldUseTus || file.size > getResumableThreshold() ) {
+			return shouldUseTus;
+		}
+
+		smallFiles.add( file );
+
+		return false;
+	}
+);
 
 // ============================================================================
 // Third-Party Compatibility

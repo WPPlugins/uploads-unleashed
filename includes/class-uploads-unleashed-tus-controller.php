@@ -382,9 +382,11 @@ class Uploads_Unleashed_TUS_Controller extends WP_REST_Controller {
 		$upload_id = $session->create(
 			array(
 				'filename' => $filename,
+				'name'     => $metadata['filename'],
 				'filetype' => $metadata['filetype'] ?? 'application/octet-stream',
 				'length'   => $upload_length,
 				'params'   => $this->get_upload_params( $metadata ),
+				'extra'    => $this->get_request_params( $metadata ),
 			),
 			$request
 		);
@@ -602,6 +604,7 @@ class Uploads_Unleashed_TUS_Controller extends WP_REST_Controller {
 	 *
 	 * @since 0.1.0
 	 * @since 1.2.0 Idempotent. Returns a 423 error while another request finalizes the upload.
+	 * @since 1.3.0 Puts the params other plugins added to the upload into `$_POST` and `$_REQUEST` meanwhile.
 	 *
 	 * @param string $upload_id   The upload ID.
 	 * @param array  $upload_data The upload session data.
@@ -615,6 +618,10 @@ class Uploads_Unleashed_TUS_Controller extends WP_REST_Controller {
 			return new WP_Error( 'rest_upload_locked', __( 'The upload is still being processed. Try again shortly.', 'uploads-unleashed' ), array( 'status' => 423 ) );
 		}
 
+		// phpcs:disable WordPress.Security.NonceVerification -- The REST API has verified the nonce.
+		$original_post    = $_POST;
+		$original_request = $_REQUEST;
+
 		try {
 			// Re-read under the lock: another request may have advanced or canceled the upload.
 			$upload_data = ( new Uploads_Unleashed_TUS_Upload_Session() )->get( $upload_id );
@@ -623,8 +630,21 @@ class Uploads_Unleashed_TUS_Controller extends WP_REST_Controller {
 				return new WP_Error( 'rest_upload_not_found', __( 'Upload not found.', 'uploads-unleashed' ), array( 'status' => 404 ) );
 			}
 
+			/*
+			 * Where other plugins look for them during a regular upload. Values of the current
+			 * request win, except for the post: only the stored one has been checked.
+			 */
+			$checked_post = array( 'post_id' => $upload_data['params']['post'] ?? 0 );
+			$extra        = wp_slash( $upload_data['extra'] ?? array() );
+			$_POST        = $checked_post + $_POST + $extra;
+			$_REQUEST     = $checked_post + $_REQUEST + $extra;
+
 			return $this->finalize_locked_upload( $upload_id, $upload_data );
 		} finally {
+			$_POST    = $original_post;
+			$_REQUEST = $original_request;
+			// phpcs:enable WordPress.Security.NonceVerification
+
 			$storage->unlock( $lock );
 		}
 	}
@@ -751,7 +771,7 @@ class Uploads_Unleashed_TUS_Controller extends WP_REST_Controller {
 		$creating = empty( $upload_data['attachment_id'] );
 
 		if ( $creating ) {
-			$attachment_id = $this->create_attachment( $upload_data['file'], $upload_id, $upload_data['params'] ?? array() );
+			$attachment_id = $this->create_attachment( $upload_data['file'], $upload_id, $upload_data['params'] ?? array(), $upload_data['name'] ?? '' );
 
 			if ( is_wp_error( $attachment_id ) ) {
 				// The file was already moved out of the chunk directory.
@@ -1045,13 +1065,15 @@ class Uploads_Unleashed_TUS_Controller extends WP_REST_Controller {
 	 *
 	 * @since 0.1.0
 	 * @since 1.2.0 Creates the attachment through core's attachments controller. Added `$upload_id` and `$params`.
+	 * @since 1.3.0 Added `$name`.
 	 *
 	 * @param array  $upload_result The upload result from sideload_to_uploads().
 	 * @param string $upload_id     Optional. The upload ID. Default empty.
 	 * @param array  $params        Optional. Params of POST /wp/v2/media from Upload-Metadata. Default empty.
+	 * @param string $name          Optional. The file's name on the user's device, for the default title. Default empty.
 	 * @return int|WP_Error Attachment ID on success, WP_Error on failure.
 	 */
-	protected function create_attachment( array $upload_result, string $upload_id = '', array $params = array() ) {
+	protected function create_attachment( array $upload_result, string $upload_id = '', array $params = array(), string $name = '' ) {
 		$request = new WP_REST_Request( 'POST', '/wp/v2/media' );
 		foreach ( $params as $key => $value ) {
 			$request->set_param( $key, $value );
@@ -1064,7 +1086,7 @@ class Uploads_Unleashed_TUS_Controller extends WP_REST_Controller {
 		};
 		add_action( 'rest_insert_attachment', $record_attachment, PHP_INT_MIN, 2 );
 
-		$response = ( new Uploads_Unleashed_TUS_Attachments_Controller( $upload_result ) )->create_item( $request );
+		$response = ( new Uploads_Unleashed_TUS_Attachments_Controller( $upload_result, $name ) )->create_item( $request );
 
 		remove_action( 'rest_insert_attachment', $record_attachment, PHP_INT_MIN );
 
@@ -1414,6 +1436,22 @@ class Uploads_Unleashed_TUS_Controller extends WP_REST_Controller {
 		}
 
 		return $params;
+	}
+
+	/**
+	 * Extracts the params that other plugins added to an upload from Upload-Metadata.
+	 *
+	 * Core accepts the same params, from the same users, with a regular upload.
+	 *
+	 * @since 1.3.0
+	 *
+	 * @param array $metadata Parsed Upload-Metadata.
+	 * @return array The params, without the ones that core itself uses to route and authenticate a request.
+	 */
+	private function get_request_params( array $metadata ): array {
+		wp_parse_str( $metadata['request_params'] ?? '', $params );
+
+		return array_diff_key( $params, array_flip( array( 'action', '_wpnonce', '_ajax_nonce', 'rest_route', 'post_id' ) ) );
 	}
 
 	/**
