@@ -1,1 +1,8 @@
-<?php return array('dependencies' => array('uploads-unleashed-tus', 'wp-hooks'), 'version' => '0ab6e524a69b899e9425');
+<?php return array(
+	'dependencies' => array(
+		'uploads-unleashed-tus',
+		'wp-hooks',
+		'wp-i18n'
+	),
+	'version' => 'd0d991810c0e978ec3f0'
+);

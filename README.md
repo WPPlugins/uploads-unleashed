@@ -4,7 +4,7 @@ Tags: upload limit, large file upload, max upload file size, resumable upload, c
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.2.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -18,6 +18,7 @@ Uploads Unleashed sends each file in small chunks, using the open [TUS](https://
 
 * **Get past upload size limits.** Upload files larger than PHP's `upload_max_filesize` and `post_max_size`, without editing `php.ini` or asking your host. On a single site, the maximum upload size WordPress shows becomes the free disk space in your uploads folder.
 * **Don't start over.** If a chunk fails, for example because of a network hiccup or a server timeout, it's retried a few times on its own. If that isn't enough, you go offline, or you reload or close the tab, select the same file again within 24 hours and the upload continues from the last chunk the server received.
+* **Small files stay as they are.** Files up to 5 MB, or up to your server’s own upload limit if that’s lower, go through WordPress’s regular upload. If your host rejects one of them as too large, it’s sent in chunks, too.
 * **Nothing to set up.** Activate it and upload the way you always do. There's no settings page.
 
 ### Where it works
@@ -43,7 +44,7 @@ Plugins that only raise the upload limit can't go past what PHP and your host al
 ### For developers
 
 * **TUS 1.0 endpoint.** `POST /wp-json/wp/v2/media` with an `Upload-Length` header creates an upload, and `/wp-json/wp/v2/media/<uuid>` takes `HEAD`, `PATCH` and `DELETE`. Supported extensions: creation, expiration, termination and checksum (SHA-256, SHA-1, MD5). Clients that can't send `PATCH`, `HEAD` or `DELETE` can send a `POST` with `X-HTTP-Method-Override`. Requests authenticate like any other REST API request.
-* **Hooks.** PHP filters and actions let you change the maximum upload and chunk sizes, validate or replace finalization, and react to each step of an upload. The JavaScript filter `uploadsUnleashed.shouldUseTus` decides per file whether to use resumable uploads, and `uploadsUnleashed.allowFallback` controls the block editor fallback. See the [hooks reference](https://github.com/obenland/uploads-unleashed/blob/trunk/docs/hooks.md).
+* **Hooks.** PHP filters and actions let you change the maximum upload and chunk sizes, validate or replace finalization, and react to each step of an upload. The PHP filter `uploads_unleashed_resumable_threshold` changes the size from which files use resumable uploads, the JavaScript filter `uploadsUnleashed.shouldUseTus` decides per file whether to use resumable uploads, and `uploadsUnleashed.allowFallback` controls the block editor fallback. See the [hooks reference](https://github.com/obenland/uploads-unleashed/blob/trunk/docs/hooks.md).
 * **WP-CLI.** `wp tus list` shows uploads in progress, `wp tus cancel <upload-id>` cancels one, and `wp tus cleanup` removes expired ones.
 * **Source and issues** on [GitHub](https://github.com/obenland/uploads-unleashed).
 
@@ -57,7 +58,7 @@ Plugins that only raise the upload limit can't go past what PHP and your host al
 
 ### How do I fix "The uploaded file exceeds the upload_max_filesize directive in php.ini"?
 
-That error comes from PHP's `upload_max_filesize` setting, which caps the size of a single upload request. With Uploads Unleashed active, uploads from the Media Library, Add New Media, the media modal and the block editor are sent in 5 MB chunks, so each request stays far below that limit. You don't need to change `php.ini`, `.htaccess` or `wp-config.php`.
+That error comes from PHP's `upload_max_filesize` setting, which caps the size of a single upload request. With Uploads Unleashed active, larger files from the Media Library, Add New Media, the media modal and the block editor are sent in chunks of up to 5 MB, which that setting doesn’t apply to. You don't need to change `php.ini`, `.htaccess` or `wp-config.php`.
 
 ### How do I fix "This file exceeds the maximum upload size for this site"?
 
@@ -121,6 +122,77 @@ WordPress handles uploads the way it normally does again, and files you already 
 1. Add New Media lists an interrupted 1.5 GB upload at 30% with Resume and Discard buttons. The maximum upload file size shows free disk space, not PHP's limit.
 
 ## Changelog
+
+### 1.2.0
+* Add a WordPress Playground blueprint for the Live Preview by @obenland in #232
+* Make the pending uploads list accessible to keyboard and screen reader users by @obenland in #245
+* Validate the file type when an upload is created by @obenland in #225
+* Make the chunk directory filterable and refuse stream wrappers at creation by @obenland in #235
+* Reject oversized chunks before the REST server buffers them by @obenland in #250
+* Keep uploads alive through dropped connections by @obenland in #226
+* Limit parallel uploads to 3 by default by @obenland in #249
+* Slide upload expiration and send the TUS headers the spec requires by @obenland in #255
+* Route client-processed uploads through TUS now that the server honors their flags by @obenland in #265
+* Resume interrupted uploads without leaving the editor by @obenland in #260
+* Negotiate chunk sizes and fall back to method overrides by @obenland in #254
+* Show a generic message instead of raw tus errors by @obenland in #256
+* Show server-side upload rejections in the media grid by @hirasso in #211
+* Load the RTL pending uploads stylesheet in RTL locales by @obenland in #223
+* Fix chunk deletion fatal on WordPress 6.4–6.6 by @obenland in #229
+* Use the chunk file size as the upload offset by @obenland in #221
+* Fix stalled multi-file uploads on Media → Add New by @obenland in #231
+* Clear the cleanup cron on every site on network deactivation by @obenland in #237
+* Follow core's file type rules when finalizing an upload by @obenland in #230
+* Keep uploads working and private when localStorage misbehaves by @obenland in #258
+* Block editor: don't re-upload after the server rejects a TUS upload by @obenland in #242
+* Keep the Attachment.get cache in sync after grid uploads by @obenland in #244
+* Reserve an upload's space when it is created by @obenland in #252
+* Don't route client-side media sideloads through TUS in the block editor by @obenland in #228
+* Enforce the network max upload file size on multisite by @obenland in #224
+* Load translations for all scripts and translate hard-coded error messages by @obenland in #219
+* Translate the remaining Upload aborted errors by @obenland in #263
+* Delete sessions from a persistent object cache on uninstall by @obenland in #253
+* Skip the site quota when the network disables the space check by @obenland in #227
+* Make upload finalization idempotent by @obenland in #247
+* Refresh the REST nonce when it expires mid-upload by @obenland in #243
+* Count each pending upload once against the quota by @obenland in #234
+* Carry the upload context and apply it through core by @obenland in #259
+* Block editor: don't fall back or show a snackbar after a cancelled upload by @obenland in #246
+* Convert readme.txt to README.md by @obenland in #83
+* Add AGENTS.md and CLAUDE.md, fix stale developer docs by @obenland in #218
+* Rewrite the WordPress.org readme for search and accuracy by @obenland in #220
+* Describe what the screenshot shows in its caption by @obenland in #262
+* Require a changelog label on every PR by @obenland in #266
+* Modernize GitHub Actions to latest versions by @obenland in #74
+* Add weekly workflow to keep Tested up to current by @obenland in #73
+* Fall back to immediate merge when bump PR is already mergeable by @obenland in #75
+* Use mergeStateStatus to choose between immediate and auto-merge by @obenland in #76
+* Refresh workspace from merged trunk before SVN sync by @obenland in #77
+* Validate against latest WordPress before bumping Tested up to by @obenland in #78
+* Add Playwright E2E tests for the Media uploader integration by @obenland in #79
+* Skip validate in tested-up-to workflow when readme already current by @obenland in #81
+* Run tested-up-to weekly instead of daily by @obenland in #82
+* Pass README_NAME to the asset/readme workflow by @obenland in #89
+* Add Dependabot auto-merge workflow by @obenland in #90
+* Fix Update Tested up to workflow: sign commits, bypass redundant PR checks by @obenland in #99
+* Remove notify-failure and close-failure-issue jobs by @obenland in #101
+* Add README.md to E2E workflow path filter by @obenland in #102
+* Switch update-tested-up-to to use WORKFLOW_PAT by @obenland in #103
+* Use WORKFLOW_PAT in update-tested-up-to workflow by @obenland in #104
+* Bump Tested up to 7.0 by @obenland in #105
+* Move scheduled tested-up-to run to Fridays at 01:00 UTC by @obenland in #96
+* Migrate wp-env to per-config test environment model by @obenland in #106
+* Bump Tested up to 7.1 by @obenland in #167
+* Speed up CI: drop Docker image cache, cache npm downloads by @obenland in #212
+* Run PHPUnit in CI without wp-env by @obenland in #213
+* Run e2e tests in CI without wp-env by @obenland in #214
+* Harden GitHub Actions workflows by @obenland in #215
+* Exclude eslint.config.cjs from the WordPress.org build by @obenland in #257
+* Keep Dependabot auto-merge working when WORKFLOW_PAT is rejected by @obenland in #238
+* Add e2e tests for TUS uploads on Media → Add New by @obenland in #222
+* Add tests for the WP-CLI command, pending uploads notice and multisite uninstall by @obenland in #248
+* Fix resume UI tests broken by the lastModified check by @obenland in #261
+* Add multisite, WordPress 6.4 and nightly legs to PHPUnit CI by @obenland in #233
 
 ### 1.1.0
 * Fix HEAD request 404 on nginx servers by @obenland in #53
